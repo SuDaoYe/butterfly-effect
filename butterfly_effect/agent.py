@@ -168,9 +168,7 @@ def run_agent(baseline, candidate, index, trace, *, include_trace=True, backend=
             "token_totals": dict(token_totals) if real_calls else None}
 
 
-def save_report(run, out):
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "trace.json").write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
+def render_report(run):
     graph = run["analysis"]
     lines = [f"# {DISPLAY_NAME} 回归报告", "", f"运行后端 {run['backend']}，真实模型响应 {run['real_calls']}。",
              f"终止原因 {run['termination']}，实际执行 {len(run['executed'])}/{len(graph['tests'])}，"
@@ -187,13 +185,38 @@ def save_report(run, out):
     lines.extend(["", "## 决策与后续核验", ""])
     for turn in run["turns"]:
         decision = turn["decision"].get("result") or {}
-        lines.append(f"- 第 {turn['round']} 轮。模型接受 {len(turn['accepted_model_ids'])}，"
+        label = "模型接受" if turn["decision"]["backend"] == "codex" else "规则选择"
+        lines.append(f"- 第 {turn['round']} 轮。{label} {len(turn['accepted_model_ids'])}，"
                      f"保护测试 {len(turn['protected_ids'])}，回退新增 {len(turn['fallback_added'])}。"
                      f"{decision.get('note', '')}")
+        for key, kind in (("protected_ids", "按历史断言保护"), ("fallback_added", "保守扩测")):
+            if turn[key]:
+                lines.append(f"  - {kind}：" + "、".join(turn[key]))
     if run["failure_ids"]:
-        lines.extend(["", "按 trace.json 中的 phases.detail 复核预言与实际输出，优先检查失败路径相邻规则。"])
+        lines.extend(["", "## 失败断言与修订线索", ""])
+        for turn in run["turns"]:
+            result = turn["tool"]
+            if not result:
+                continue
+            for test in result["failure_ids"]:
+                detail = result["phases"][test]["call"]["detail"]
+                assertion = [line[1:].strip() for line in detail.splitlines() if line.startswith("E ")]
+                explanation = " / ".join(assertion[:3]) or detail.strip().splitlines()[-1]
+                lines.append(f"- 第 {turn['round']} 轮 {test}。{explanation}")
+        lines.append("先核对失败字段对应的验收关系，沿变更符号和数据使用路径定位逻辑。"
+                     "在修订实现后重跑历史断言，并对失败字段补一组临界点和相邻通过点。"
+                     "完整堆栈位于 trace.json 的 turns.tool.phases。")
     if graph["requirement_changes"]:
         lines.append("需求文档发生变化。按批准版本编写独立断言并验证；固定池通过仍需核验新要求。")
-    lines.append("未执行测试与函数粒度造成漏测风险。实际参数、失败和跳过详情见 trace.json。")
-    (out / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    unrun = sorted(set(graph["tests"]) - set(run["executed"]))
+    if unrun:
+        lines.append(f"尚有 {len(unrun)} 条用例未执行：" + "、".join(unrun))
+    lines.append("函数粒度会混合不同业务分支。实际参数、失败和跳过详情见 trace.json。")
+    return "\n".join(lines) + "\n"
+
+
+def save_report(run, out):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "trace.json").write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out / "report.md").write_text(render_report(run), encoding="utf-8")
 

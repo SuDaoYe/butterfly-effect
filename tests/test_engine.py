@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from butterfly_effect.agent import run_agent, validate
+from butterfly_effect.agent import render_report, run_agent, validate
 from butterfly_effect.evidence import analyze, covered_index, snapshot
 from butterfly_effect.runner import run_pytest
 from demo import ROOT, build_demo
@@ -16,6 +16,9 @@ def test_demo_reports_two_independent_failures(tmp_path):
     expected = {"test_parcel.py::test_voucher", "test_parcel.py::test_after_voucher_boundary"}
     assert set(report["failure_ids"]) == expected
     assert report["analysis"]["reverse_acceptance"]["test_parcel.py::test_after_voucher_boundary"]
+    markdown = render_report(report)
+    assert "规则选择" in markdown
+    assert "assert 39 == 40" in markdown
 
 
 def test_unknown_config_forces_full_pool(tmp_path):
