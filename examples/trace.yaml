@@ -1,0 +1,14 @@
+artifacts:
+  requirements/delivery.md: "折后金额决定包邮，自提豁免"
+  requirements/voucher.md: "优惠券面值"
+  design/settlement.md: "折后金额由定价模块流向配送判定"
+links:
+  - [requirements/voucher.md, 'pricing.py::net_price', implements]
+  - [requirements/voucher.md, design/settlement.md, dataflow]
+  - [design/settlement.md, 'delivery.py::delivery_fee', implements]
+  - [requirements/delivery.md, design/settlement.md, implements]
+  - [requirements/voucher.md, 'test_parcel.py::test_voucher', verifies]
+  - [design/settlement.md, 'test_parcel.py::test_after_voucher_boundary', verifies]
+  - [requirements/delivery.md, 'test_parcel.py::test_pickup', verifies]
+  - [requirements/delivery.md, 'test_parcel.py::test_under_boundary', verifies]
+
