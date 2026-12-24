@@ -43,20 +43,31 @@ def run_pytest(root, targets=(), *, index=False, testmon=False):
             else:
                 outcomes[node] = "incomplete"
         executed = sorted(node for node, phases in result["phases"].items() if "call" in phases)
+        requested_ids = {target for target in targets if "::" in target}
+        missing_requested = sorted(target for target in requested_ids
+                                   if not any(node == target or node.startswith((target + "[", target + "::"))
+                                              for node in outcomes))
         failures = sorted(node for node, outcome in outcomes.items() if outcome == "failed")
         if child.returncode not in (0, 1, 5) or not response.exists():
             status = "tool_error"
         elif any(o in ("error", "incomplete") for o in outcomes.values()):
             status = "test_error"
+        elif missing_requested:
+            status = "incomplete_selection"
         elif failures:
             status = "failures"
+        elif outcomes and all(outcome == "skipped" for outcome in outcomes.values()):
+            status = "all_skipped"
         elif not executed:
             status = "zero_execution"
         elif child.returncode != 0:
             status = "tool_error"
+        elif "skipped" in outcomes.values():
+            status = "passed_with_skips"
         else:
             status = "passed"
         result.update(exit_code=child.returncode, executed=executed, outcomes=outcomes, failure_ids=failures,
+                      missing_requested=missing_requested,
                       seconds=seconds, status=status, settings=settings, stdout=child.stdout, stderr=child.stderr)
         return result
 

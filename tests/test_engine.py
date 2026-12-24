@@ -91,6 +91,94 @@ def test_weakened_assertion_is_not_used_for_fixed_pool(tmp_path):
     test.write_text(test.read_text().replace("net_price(48, True) == 40", "net_price(48, True) >= 0"))
     index = covered_index(base)
     run = run_agent(base, candidate, index, ROOT / "trace.yaml", backend="rules")
-    assert "test_parcel.py::test_voucher" in run["analysis"]["mandatory"]
+    assert run["analysis"]["mandatory"] == ["test_parcel.py::test_voucher"]
     assert "test_parcel.py::test_voucher" in run["failure_ids"]
 
+
+def test_shared_test_setup_keeps_file_level_protection(tmp_path):
+    base, candidate = build_demo(tmp_path)
+    test = candidate / "test_parcel.py"
+    test.write_text(test.read_text().replace("from pricing import net_price",
+                                             "from pricing import net_price\n\nSHARED_INPUT = 42"))
+    index = covered_index(base)
+    graph = analyze(snapshot(base), snapshot(candidate), index, ROOT / "trace.yaml", True)
+    assert set(graph["mandatory"]) == set(index["tests"])
+
+
+def test_invalid_trace_and_hidden_configuration_force_review(tmp_path):
+    base, candidate = build_demo(tmp_path)
+    (candidate / ".env").write_text("APP_MODE=sample", encoding="utf-8")
+    trace = tmp_path / "trace.yaml"
+    trace.write_text("links: [invalid", encoding="utf-8")
+    index = covered_index(base)
+    run = run_agent(base, candidate, index, trace, backend="rules")
+    assert {"invalid_trace", "unknown_or_shared_configuration"} <= set(run["analysis"]["reasons"])
+    assert run["executed"] == sorted(index["tests"])
+
+
+def test_all_call_skips_are_not_a_pass(tmp_path):
+    test = tmp_path / "test_skip.py"
+    test.write_text("import pytest\ndef test_deferred():\n    pytest.skip('not checked')\n")
+    result = run_pytest(tmp_path, ["test_skip.py::test_deferred"])
+    assert result["status"] == "all_skipped"
+    assert result["outcomes"] == {"test_skip.py::test_deferred": "skipped"}
+
+
+def test_requested_test_deselected_by_project_is_incomplete(tmp_path):
+    (tmp_path / "test_case.py").write_text("def test_probe():\n    assert True\n")
+    (tmp_path / "conftest.py").write_text(
+        "def pytest_collection_modifyitems(items):\n    items.clear()\n"
+    )
+    result = run_pytest(tmp_path, ["test_case.py::test_probe"])
+    assert result["status"] == "incomplete_selection"
+    assert result["missing_requested"] == ["test_case.py::test_probe"]
+
+
+def test_assertion_guard_covers_parameter_instances_and_test_caller(tmp_path):
+    base, candidate = tmp_path / "base", tmp_path / "candidate"
+    base.mkdir()
+    candidate.mkdir()
+    text = ("import pytest\n\n@pytest.mark.parametrize('value', [1, 2])\n"
+            "def test_values(value):\n    assert value > 0\n\n"
+            "def test_caller():\n    test_values(1)\n\n"
+            "def test_unrelated():\n    assert True\n")
+    (base / "test_example.py").write_text(text, encoding="utf-8")
+    (candidate / "test_example.py").write_text(text.replace("value > 0", "value >= 0"), encoding="utf-8")
+    index = covered_index(base)
+    graph = analyze(snapshot(base), snapshot(candidate), index, None, False)
+    assert set(graph["mandatory"]) == {
+        "test_example.py::test_values[1]", "test_example.py::test_values[2]",
+        "test_example.py::test_caller",
+    }
+
+
+def test_high_risk_review_has_one_model_round_after_full_execution(tmp_path):
+    base, candidate = build_demo(tmp_path)
+    (candidate / "settings.toml").write_text("mode = 'normal'", encoding="utf-8")
+    index = covered_index(base)
+    prompts = []
+
+    def stub(context):
+        prompts.append(context)
+        assert context["remaining"] == 0
+        assert context["prior_tool_feedback"][0]["outcomes"]["test_parcel.py::test_voucher"] == "failed"
+        return {"backend": "stub", "result": {"action": "stop", "tests": [], "evidence": ["CHANGE"], "note": ""}}
+
+    run = run_agent(base, candidate, index, ROOT / "trace.yaml", backend="stub", decider=stub)
+    assert len(prompts) == 1
+    assert run["termination"] == "guarded_review"
+    assert run["executed"] == sorted(index["tests"])
+    assert not run["validated_loop"]
+
+
+
+def test_cli_reports_baseline_timeout(monkeypatch, capsys):
+    import sys
+    import pytest
+    from butterfly_effect import __main__ as cli
+    monkeypatch.setattr(sys, "argv", ["test", "--baseline", ".", "--candidate", "."])
+    monkeypatch.setattr(cli, "covered_index", lambda _: {"status": "timeout", "run": {}})
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "baseline index failed: timeout" in capsys.readouterr().err
